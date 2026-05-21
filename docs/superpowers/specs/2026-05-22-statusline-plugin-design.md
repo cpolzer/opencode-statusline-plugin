@@ -1,7 +1,7 @@
 # Status Line Plugin Design
 
 **Date:** 2026-05-22
-**Author:** Chris Polzer
+**Author:** Hai-Fai Solutions
 **Repository:** https://github.com/cpolzer/opencode-statusline-plugin
 
 ## Overview
@@ -139,9 +139,9 @@ Output tokens are included because they consume context window space alongside i
 
 ### RateLimitSegment
 
-- HTTP call to the opencode Go subscription API endpoint (exact URL TBD — will be determined by inspecting the opencode console API or asking the user for the endpoint)
-- Authentication: uses the session's auth token, available via `api.client` (the SDK client carries the auth headers from the active session)
-- Renders: `5h: 23% | 7d: 41% | 30d: 12%`
+- **Deferred until API is available.** The opencode Go rate limit data (5h rolling, weekly, monthly) is computed server-side in the console app and not currently exposed via a public API endpoint.
+- The segment returns `null` for now, with the component structure in place for future implementation.
+- When an API endpoint becomes available: HTTP call with auth token from `api.client`, renders `5h: 23% | 7d: 41% | 30d: 12%`
 - Returns `null` if not a Go subscriber, API unavailable, or auth token absent
 
 ## Installation
@@ -162,11 +162,11 @@ Auto-discovered — no config needed. Or explicitly in `opencode.json`:
 
 ### NPM package (production)
 
-Published as `@cpolzer/opencode-statusline-plugin` on npm. Add to `opencode.json`:
+Published as `@hai-fai-solutions/opencode-statusline-plugin` on npm. Add to `opencode.json`:
 
 ```json
 {
-  "plugin": ["@cpolzer/opencode-statusline-plugin"]
+  "plugin": ["@hai-fai-solutions/opencode-statusline-plugin"]
 }
 ```
 

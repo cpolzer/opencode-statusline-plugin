@@ -1,5 +1,5 @@
 {
-  "name": "opencode-statusline-plugin",
+  "name": "@hai-fai-solutions/opencode-statusline-plugin",
   "version": "0.0.1",
   "description": "Configurable status line plugin for OpenCode",
   "type": "module",
