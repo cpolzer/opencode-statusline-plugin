@@ -10,11 +10,39 @@ A TUI plugin for OpenCode that renders a configurable status line in the `app_bo
 
 ## Architecture
 
-### Plugin Entry
+### File Structure
 
-Single file `statusline.ts` registered as a TUI plugin. Uses `api.slots.register()` to render into the `app_bottom` slot with `order: 1` (higher priority than built-in which-key).
+```
+src/
+├── index.ts              # Plugin entry point, exports tui
+├── statusline.tsx        # Composition: StatusLine component (layout only)
+├── segments/
+│   ├── model.tsx         # Model name display
+│   ├── context.tsx       # Context window usage + progress bar
+│   ├── cost.tsx          # Session cost in USD
+│   ├── duration.tsx      # Wall-clock session duration
+│   ├── git.tsx           # Git branch + staged/modified counts
+│   ├── pr.tsx            # Open GitHub PR number
+│   └── ratelimit.tsx     # Go subscription rate limits (deferred)
+├── adapters/
+│   ├── git.ts            # Remote parsing, branch, diff commands
+│   ├── github.ts         # GitHub REST API client (PRs)
+│   ├── opencode-api.ts   # Console API client (rate limits, Go usage)
+│   └── session.ts        # Token aggregation, model lookup, cost/duration
+└── util/
+    ├── progress-bar.ts   # Bar rendering + color thresholds
+    ├── git-cache.ts      # Session-based git diff caching
+    └── time-format.ts    # Duration formatting logic
+```
+
+### Plugin Entry (`src/index.ts`)
+
+Single TUI plugin registration. Delegates rendering to `StatusLine`.
 
 ```ts
+import { StatusLine } from "./statusline"
+import type { TuiPlugin } from "@opencode-ai/plugin/tui"
+
 export const tui: TuiPlugin = async (api) => {
   api.slots.register({
     order: 1,
@@ -27,31 +55,82 @@ export const tui: TuiPlugin = async (api) => {
 }
 ```
 
-### Component Hierarchy
+### Composition (`src/statusline.tsx`)
 
+Pure layout component. Renders a full-width row with `gap={2}`. Segments are independent — each returns `null` when data is unavailable, and the row gracefully shrinks.
+
+```tsx
+export function StatusLine(props: { api: TuiPluginApi }) {
+  return (
+    <box width="100%" flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
+      <ModelSegment api={props.api} />
+      <ContextSegment api={props.api} />
+      <CostSegment api={props.api} />
+      <DurationSegment api={props.api} />
+      <box flexGrow={1} />
+      <GitSegment api={props.api} />
+      <PrSegment api={props.api} />
+      <RateLimitSegment api={props.api} />
+    </box>
+  )
+}
 ```
-StatusLine (app_bottom slot, full-width row, gap={2})
-├── ModelSegment        [claude-sonnet-4]
-├── ContextSegment      ▓▓░░░░░░░░ 12%
-├── CostSegment         $0.42
-├── DurationSegment     3m 12s
-├── <box flexGrow={1} />  (spacer — pushes remaining segments right)
-├── GitSegment          main +2 ~1
-├── PrSegment           #1234
-└── RateLimitSegment    5h: 23% 7d: 41%
-```
 
-Segments are separated by the container's `gap={2}` spacing. No explicit dividers — spacing provides visual separation.
+### Segment Contract
 
-### Segment Pattern
-
-Each segment is a standalone SolidJS component:
+Each segment in `src/segments/` follows the same pattern:
+- Export a named SolidJS component function
 - Receives `{ api: TuiPluginApi }` as props
-- Uses `createMemo` for reactive derived state from `api.state` and `api.tuiConfig`
-- Uses `createResource` for async HTTP calls (GitHub API, rate limits)
-- Uses `Bun.spawn()` for local shell commands (git diff)
-- Returns `null` when data is unavailable (graceful degradation)
-- Uses `api.theme.current` for color access
+- Returns `JSX.Element | null`
+- Handles its own data fetching, caching, and error boundaries
+- No shared mutable state between segments
+
+### Utilities (`src/util/`)
+
+| Module | Responsibility |
+|--------|---------------|
+| `progress-bar.ts` | Renders `▓▓░░░░░░░░` bar, applies color thresholds (green/yellow/red) |
+| `git-cache.ts` | Session-keyed cache file in `/tmp/`, stale detection (>5s), read/write |
+| `time-format.ts` | Converts milliseconds to `3m 12s` or `1h 23m` format |
+
+### Adapters (`src/adapters/`)
+
+Adapters encapsulate data fetching and parsing logic. Segments call adapters for data, then handle rendering. Adapters are independently testable and return plain data objects — no JSX, no UI concerns.
+
+| Adapter | Consumers | Responsibility |
+|---------|-----------|----------------|
+| `session.ts` | ModelSegment, ContextSegment, CostSegment, DurationSegment | Token aggregation, model lookup, cost summing, duration calculation |
+| `git.ts` | GitSegment, PrSegment | Remote URL parsing (SSH→HTTPS), branch info, diff commands |
+| `github.ts` | PrSegment | GitHub REST API client for fetching open PRs |
+| `opencode-api.ts` | RateLimitSegment | Console API client for Go subscription rate limits |
+
+**`session.ts` exports:**
+
+```ts
+export function getCurrentModel(api: TuiPluginApi): { name: string; contextSize: number } | null
+export function getContextUsage(api: TuiPluginApi): { input: number; output: number; usedPct: number } | null
+export function getSessionCost(api: TuiPluginApi): number | null
+export function getSessionDurationMs(api: TuiPluginApi): number | null
+```
+
+**`git.ts` exports:**
+
+```ts
+export function getRemote(): { owner: string; repo: string } | null
+export function getDiffStats(): { staged: number; modified: number } | null
+```
+
+**`github.ts` exports:**
+
+```ts
+export async function fetchOpenPr(owner: string, repo: string, branch: string): { number: number; url: string } | null
+```
+
+**`opencode-api.ts` exports:**
+
+```ts
+export async function fetchRateLimits(api: TuiPluginApi): { fiveHour: number; sevenDay: number; monthly: number } | null
+```
 
 ## Data Sources
 
@@ -90,17 +169,15 @@ Output tokens are included because they consume context window space alongside i
 
 ### ModelSegment
 
-- Reads the current session's active model from the latest assistant message
-- Looks up the display name from `api.state.provider`
+- Calls `session.getCurrentModel(api)` for model name and context size
 - Renders: `[model-name]`
 - Returns `null` if no session or no model selected
 
 ### ContextSegment
 
-- Aggregates tokens from all assistant messages in the current session
-- Calculates percentage against `model.limit.context`
-- Renders a 10-character progress bar: `▓▓░░░░░░░░ 12%`
-- Color thresholds:
+- Calls `session.getContextUsage(api)` for input/output/usedPct
+- Renders a 10-character progress bar via `progressBar.render(usedPct)`: `▓▓░░░░░░░░ 12%`
+- Color thresholds applied by `progressBar.color(usedPct)`:
   - Green (< 70%)
   - Yellow (70-89%)
   - Red (≥ 90%)
@@ -108,15 +185,15 @@ Output tokens are included because they consume context window space alongside i
 
 ### CostSegment
 
-- Reads `Session.cost` (cumulative USD)
+- Calls `session.getSessionCost(api)` for cumulative USD
 - Renders: `$0.42`
 - Returns `null` if cost is 0 or unavailable
 
 ### DurationSegment
 
-- Tracks wall-clock time from `Session.time.created`
+- Calls `session.getSessionDurationMs(api)` for elapsed milliseconds
 - Uses `setInterval` (1s) for live updates
-- Format switches at thresholds:
+- Formats via `timeFormat.format(ms)`:
   - Under 60 minutes: `3m 12s`
   - 60+ minutes: `1h 23m`
 - Returns `null` if no active session
@@ -124,7 +201,7 @@ Output tokens are included because they consume context window space alongside i
 ### GitSegment
 
 - Branch: from `api.state.vcs?.branch`
-- Staged/modified counts: via `Bun.spawn(["git", "diff", "--cached", "--numstat"])` and `Bun.spawn(["git", "diff", "--numstat"])`
+- Staged/modified: calls `git.getDiffStats()` which uses `git-cache.ts` for caching
 - Cache: results stored in `/tmp/opencode-statusline-git-{session_id}.json` as `{ staged: N, modified: N, ts: epoch_ms }`. Stale detection: if file is missing or `Date.now() - ts > 5000`, re-run git commands and overwrite.
 - Renders: `🌿 main +2 ~1` (emoji may not render in all terminals; no fallback needed — terminal renders as replacement character or blank)
 - Returns `null` outside a git repo (detected by `api.state.vcs` being undefined)
@@ -132,8 +209,8 @@ Output tokens are included because they consume context window space alongside i
 ### PrSegment
 
 - **Scope: GitHub only.** GitLab, Bitbucket, and other providers are out of scope for this version.
-- Parses git remote URL (SSH `git@github.com:owner/repo.git` → HTTPS `https://github.com/owner/repo`)
-- Fetches `GET https://api.github.com/repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=open`
+- Calls `git.getRemote()` for owner/repo, returns `null` if not GitHub
+- Calls `github.fetchOpenPr(owner, repo, branch)` for PR info
 - Renders: `#1234` (clickable via OSC 8 if terminal supports hyperlinks)
 - Returns `null` if no git remote, no open PR, remote is not GitHub, or API request fails
 
@@ -141,22 +218,18 @@ Output tokens are included because they consume context window space alongside i
 
 - **Deferred until API is available.** The opencode Go rate limit data (5h rolling, weekly, monthly) is computed server-side in the console app and not currently exposed via a public API endpoint.
 - The segment returns `null` for now, with the component structure in place for future implementation.
-- When an API endpoint becomes available: HTTP call with auth token from `api.client`, renders `5h: 23% | 7d: 41% | 30d: 12%`
+- When an API endpoint becomes available: calls `opencodeApi.fetchRateLimits(api)`, renders `5h: 23% | 7d: 41% | 30d: 12%`
 - Returns `null` if not a Go subscriber, API unavailable, or auth token absent
 
 ## Installation
 
 ### Local file (development)
 
-```bash
-cp statusline.ts ~/.config/opencode/plugins/statusline.ts
-```
-
-Auto-discovered — no config needed. Or explicitly in `opencode.json`:
+Clone this repo and point `opencode.json` to the entry file:
 
 ```json
 {
-  "plugin": ["~/.config/opencode/plugins/statusline.ts"]
+  "plugin": ["~/develop/open_source/opencode-statusline-plugin/src/index.ts"]
 }
 ```
 
@@ -179,6 +252,7 @@ Published as `@hai-fai-solutions/opencode-statusline-plugin` on npm. Add to `ope
 
 ## Testing Strategy
 
+- Test each adapter in isolation with mocked inputs (no network, no filesystem)
 - Test each segment component in isolation with mocked `TuiPluginApi`
 - Test `StatusLine` composition: verify spacer layout, segment ordering, and that null segments don't break the row
 - Verify progress bar color thresholds (green/yellow/red boundaries)
