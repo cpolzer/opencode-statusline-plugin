@@ -107,7 +107,7 @@ Adapters encapsulate data fetching and parsing logic. Segments call adapters for
 **`session.ts` exports:**
 
 ```ts
-export function getCurrentModel(api: TuiPluginApi): { name: string; contextSize: number } | null
+export function getCurrentModel(api: TuiPluginApi): { name: string; variant?: string; contextSize: number } | null
 export function getContextUsage(api: TuiPluginApi): { input: number; output: number; usedPct: number } | null
 export function getSessionCost(api: TuiPluginApi): number | null
 export function getSessionDurationMs(api: TuiPluginApi): number | null
@@ -169,8 +169,8 @@ Output tokens are included because they consume context window space alongside i
 
 ### ModelSegment
 
-- Calls `session.getCurrentModel(api)` for model name and context size
-- Renders: `[model-name]`
+- Calls `session.getCurrentModel(api)` for model name, variant, and context size
+- Renders: `[model-name]` or `[model-name:variant]` when variant is set (e.g., `[claude-sonnet-4:high]`)
 - Returns `null` if no session or no model selected
 
 ### ContextSegment
@@ -227,9 +227,13 @@ Output tokens are included because they consume context window space alongside i
 
 ## Installation
 
-### Local file (development)
+### Development (local clone)
 
-Clone this repo and point `opencode.json` to the entry file:
+```bash
+git clone https://github.com/cpolzer/opencode-statusline-plugin ~/develop/open_source/opencode-statusline-plugin
+```
+
+Add to your `opencode.json` (global or project-scoped):
 
 ```json
 {
@@ -237,15 +241,38 @@ Clone this repo and point `opencode.json` to the entry file:
 }
 ```
 
-### NPM package (production)
+### Production (npm package)
 
-Published as `@hai-fai-solutions/opencode-statusline-plugin` on npm. Add to `opencode.json`:
+```bash
+opencode plugin add @hai-fai-solutions/opencode-statusline-plugin
+```
+
+Or manually in `opencode.json`:
 
 ```json
 {
   "plugin": ["@hai-fai-solutions/opencode-statusline-plugin"]
 }
 ```
+
+### Global vs project-scoped
+
+| Location | Scope |
+|----------|-------|
+| `~/.config/opencode/opencode.json` | All projects |
+| `<project>/opencode.json` | Single project only |
+| `~/.config/opencode/plugins/*.ts` | Auto-discovered, no config needed |
+
+### Documentation
+
+The following documentation files must be created:
+
+| File | Purpose |
+|------|---------|
+| `README.md` | Installation, usage, segment overview, screenshots, contributing guide |
+| `ARCHITECTURE.md` | File structure, adapter/segment/util layer design, data flow, extension guide for adding new segments |
+| `CONTRIBUTORS.md` | How to contribute, coding conventions (follows opencode AGENTS.md style), PR requirements, testing guidelines |
+| `AGENTS.md` | AI-specific instructions for this repo — coding style, Effect conventions, SolidJS patterns, testing approach |
 
 ## Error Handling
 
@@ -263,3 +290,5 @@ Published as `@hai-fai-solutions/opencode-statusline-plugin` on npm. Add to `ope
 - Verify git caching logic (stale detection, cache file format)
 - Verify null returns for missing data across all segments
 - Verify DurationSegment format switching at 60-minute boundary
+- Verify ModelSegment variant display (`[model]` vs `[model:variant]`)
+- Verify all four documentation files exist and are consistent with the codebase
