@@ -116,8 +116,8 @@ export function getSessionDurationMs(api: TuiPluginApi): number | null
 **`git.ts` exports:**
 
 ```ts
-export function getRemote(): { owner: string; repo: string } | null
-export function getDiffStats(): { staged: number; modified: number } | null
+export function getRemote(api: TuiPluginApi): RemoteInfo | null
+export async function getDiffStats(api: TuiPluginApi): Promise<{ staged: number; modified: number } | null>
 ```
 
 **`github.ts` exports:**
@@ -201,15 +201,14 @@ Output tokens are included because they consume context window space alongside i
 ### GitSegment
 
 - Branch: from `api.state.vcs?.branch`
-- Staged/modified: calls `git.getDiffStats()` which uses `git-cache.ts` for caching
-- Cache: results stored in `/tmp/opencode-statusline-git-{session_id}.json` as `{ staged: N, modified: N, ts: epoch_ms }`. Stale detection: if file is missing or `Date.now() - ts > 5000`, re-run git commands and overwrite.
+- Staged/modified: calls `git.getDiffStats(api)` which handles caching via `git-cache.ts` internally
 - Renders: `🌿 main +2 ~1` (emoji may not render in all terminals; no fallback needed — terminal renders as replacement character or blank)
 - Returns `null` outside a git repo (detected by `api.state.vcs` being undefined)
 
 ### PrSegment
 
 - **Scope: GitHub only.** GitLab, Bitbucket, and other providers are out of scope for this version.
-- Calls `git.getRemote()` for owner/repo, returns `null` if not GitHub
+- Calls `git.getRemote(api)` for owner/repo, returns `null` if not GitHub
 - Calls `github.fetchOpenPr(owner, repo, branch)` for PR info
 - Renders: `#1234` (clickable via OSC 8 if terminal supports hyperlinks)
 - Returns `null` if no git remote, no open PR, remote is not GitHub, or API request fails
