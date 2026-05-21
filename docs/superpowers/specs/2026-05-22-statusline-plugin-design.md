@@ -30,23 +30,26 @@ export const tui: TuiPlugin = async (api) => {
 ### Component Hierarchy
 
 ```
-StatusLine (app_bottom slot, full-width row)
+StatusLine (app_bottom slot, full-width row, gap={2})
 ├── ModelSegment        [claude-sonnet-4]
 ├── ContextSegment      ▓▓░░░░░░░░ 12%
 ├── CostSegment         $0.42
 ├── DurationSegment     3m 12s
-├── <box flexGrow={1} />  (spacer)
+├── <box flexGrow={1} />  (spacer — pushes remaining segments right)
 ├── GitSegment          main +2 ~1
 ├── PrSegment           #1234
 └── RateLimitSegment    5h: 23% 7d: 41%
 ```
 
+Segments are separated by the container's `gap={2}` spacing. No explicit dividers — spacing provides visual separation.
+
 ### Segment Pattern
 
 Each segment is a standalone SolidJS component:
 - Receives `{ api: TuiPluginApi }` as props
-- Uses `createMemo` for reactive derived state
-- Uses `createResource` or `Bun.spawn()` for async data
+- Uses `createMemo` for reactive derived state from `api.state` and `api.tuiConfig`
+- Uses `createResource` for async HTTP calls (GitHub API, rate limits)
+- Uses `Bun.spawn()` for local shell commands (git diff)
 - Returns `null` when data is unavailable (graceful degradation)
 - Uses `api.theme.current` for color access
 
@@ -72,14 +75,16 @@ Each segment is a standalone SolidJS component:
 
 ### Context Calculation
 
-OpenCode does not expose `context_window.used_percentage` directly. Must be calculated:
+OpenCode does not expose `context_window.used_percentage` directly. Must be calculated from cumulative session tokens:
 
 ```
 total_input = Σ(input + cache.read + cache.write) across all assistant messages
 total_output = Σ(output) across all assistant messages
 context_size = model.limit.context
-used_pct = (total_input / context_size) * 100
+used_pct = ((total_input + total_output) / context_size) * 100
 ```
+
+Output tokens are included because they consume context window space alongside input tokens.
 
 ## Segment Specifications
 
@@ -111,30 +116,33 @@ used_pct = (total_input / context_size) * 100
 
 - Tracks wall-clock time from `Session.time.created`
 - Uses `setInterval` (1s) for live updates
-- Renders: `3m 12s` (minutes + seconds)
+- Format switches at thresholds:
+  - Under 60 minutes: `3m 12s`
+  - 60+ minutes: `1h 23m`
 - Returns `null` if no active session
 
 ### GitSegment
 
 - Branch: from `api.state.vcs?.branch`
-- Staged/modified counts: via `Bun.spawn(["git", "diff", ...])`
-- Cache: stores git diff results in a temp file keyed by `session_id`, refreshes every 5 seconds
-- Renders: `🌿 main +2 ~1`
-- Returns `null` outside a git repo
+- Staged/modified counts: via `Bun.spawn(["git", "diff", "--cached", "--numstat"])` and `Bun.spawn(["git", "diff", "--numstat"])`
+- Cache: results stored in `/tmp/opencode-statusline-git-{session_id}.json` as `{ staged: N, modified: N, ts: epoch_ms }`. Stale detection: if file is missing or `Date.now() - ts > 5000`, re-run git commands and overwrite.
+- Renders: `🌿 main +2 ~1` (emoji may not render in all terminals; no fallback needed — terminal renders as replacement character or blank)
+- Returns `null` outside a git repo (detected by `api.state.vcs` being undefined)
 
 ### PrSegment
 
-- Parses git remote URL (SSH → HTTPS conversion)
-- Fetches `GET https://api.github.com/repos/{owner}/{repo}/pulls?head={branch}&state=open`
+- **Scope: GitHub only.** GitLab, Bitbucket, and other providers are out of scope for this version.
+- Parses git remote URL (SSH `git@github.com:owner/repo.git` → HTTPS `https://github.com/owner/repo`)
+- Fetches `GET https://api.github.com/repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=open`
 - Renders: `#1234` (clickable via OSC 8 if terminal supports hyperlinks)
-- Returns `null` if no git remote, no open PR, or not on GitHub
+- Returns `null` if no git remote, no open PR, remote is not GitHub, or API request fails
 
 ### RateLimitSegment
 
-- HTTP call to opencode Go subscription API
-- Requires authentication token from session
+- HTTP call to the opencode Go subscription API endpoint (exact URL TBD — will be determined by inspecting the opencode console API or asking the user for the endpoint)
+- Authentication: uses the session's auth token, available via `api.client` (the SDK client carries the auth headers from the active session)
 - Renders: `5h: 23% | 7d: 41% | 30d: 12%`
-- Returns `null` if not a Go subscriber or API unavailable
+- Returns `null` if not a Go subscriber, API unavailable, or auth token absent
 
 ## Installation
 
@@ -154,9 +162,11 @@ Auto-discovered — no config needed. Or explicitly in `opencode.json`:
 
 ### NPM package (production)
 
+Published as `@cpolzer/opencode-statusline-plugin` on npm. Add to `opencode.json`:
+
 ```json
 {
-  "plugin": ["opencode-statusline-plugin"]
+  "plugin": ["@cpolzer/opencode-statusline-plugin"]
 }
 ```
 
@@ -169,8 +179,9 @@ Auto-discovered — no config needed. Or explicitly in `opencode.json`:
 
 ## Testing Strategy
 
-- Test each segment component in isolation
-- Mock `TuiPluginApi` with stub data
-- Verify progress bar color thresholds
-- Verify git caching logic (stale detection)
-- Verify null returns for missing data
+- Test each segment component in isolation with mocked `TuiPluginApi`
+- Test `StatusLine` composition: verify spacer layout, segment ordering, and that null segments don't break the row
+- Verify progress bar color thresholds (green/yellow/red boundaries)
+- Verify git caching logic (stale detection, cache file format)
+- Verify null returns for missing data across all segments
+- Verify DurationSegment format switching at 60-minute boundary
