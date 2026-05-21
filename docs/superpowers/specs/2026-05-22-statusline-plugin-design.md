@@ -218,7 +218,11 @@ Output tokens are included because they consume context window space alongside i
 
 - **Deferred until API is available.** The opencode Go rate limit data (5h rolling, weekly, monthly) is computed server-side in the console app and not currently exposed via a public API endpoint.
 - The segment returns `null` for now, with the component structure in place for future implementation.
-- When an API endpoint becomes available: calls `opencodeApi.fetchRateLimits(api)`, renders `5h: 23% | 7d: 41% | 30d: 12%`
+- When an API endpoint becomes available: calls `opencodeApi.fetchRateLimits(api)`, renders mini progress bars for each window via `progressBar.render()`:
+  ```
+  5h: ▓░░░░░░░░░ 23% | 7d: ▓▓▓▓░░░░░░ 41% | 30d: █░░░░░░░░░ 12%
+  ```
+- Each bar uses the same color thresholds as ContextSegment (green/yellow/red)
 - Returns `null` if not a Go subscriber, API unavailable, or auth token absent
 
 ## Installation
