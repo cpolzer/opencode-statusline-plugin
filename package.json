@@ -6,5 +6,11 @@
   "main": "statusline.ts",
   "exports": {
     ".": "./statusline.ts"
+  },
+  "dependencies": {
+    "solid-js": "^1.9.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0"
   }
 }
